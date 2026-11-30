@@ -93,6 +93,20 @@ export function drawSingleStroke(ctx, stroke) {
     return;
   }
 
+  // Snapped geometric stroke: crisp segments with sharp corners
+  if (stroke.snapped && pts.length > 1) {
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = Math.max(1.5, baseWidth);
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
   // Pen: smooth quadratic Bezier segments with subtle pressure modulation
   ctx.globalAlpha = 1;
 
@@ -289,6 +303,41 @@ function makeCleanRectFromQuad(q, avgP) {
   return { type: isSquare ? "square" : "rectangle", points: pts };
 }
 
+function pruneTinyMicroSides(verts, maxSideRatio = 0.14) {
+  let v = verts.slice();
+  let pruned = true;
+  while (pruned && v.length > 4) {
+    pruned = false;
+    const n = v.length;
+    const lens = [];
+    let maxLen = 0;
+    for (let i = 0; i < n; i++) {
+      const a = v[i];
+      const b = v[(i + 1) % n];
+      const d = Math.hypot(b.x - a.x, b.y - a.y);
+      lens.push(d);
+      if (d > maxLen) maxLen = d;
+    }
+    let minIdx = 0;
+    for (let i = 1; i < n; i++) {
+      if (lens[i] < lens[minIdx]) minIdx = i;
+    }
+    if (maxLen > 0 && lens[minIdx] <= maxLen * maxSideRatio) {
+      const iA = minIdx;
+      const iB = (minIdx + 1) % n;
+      const mid = { x: (v[iA].x + v[iB].x) / 2, y: (v[iA].y + v[iB].y) / 2 };
+      const nextV = [];
+      for (let k = 0; k < n; k++) {
+        if (k === iA) nextV.push(mid);
+        else if (k !== iB) nextV.push(v[k]);
+      }
+      v = nextV;
+      pruned = true;
+    }
+  }
+  return v;
+}
+
 export function recognizeGeometry(points) {
   if (!points || points.length < 6) return null;
   let totalLen = 0;
@@ -397,7 +446,11 @@ export function recognizeGeometry(points) {
   // 4. Polygon Corner Finding (3 corners = Triangle, 4 corners = Rectangle/Square/Quad)
   const maxPolyErr = Math.max(12, 0.068 * diag);
   for (const factor of [0.055, 0.075, 0.095, 0.115]) {
-    const simp = rdpSimplify(reordered, Math.max(9, factor * diag));
+    let simp = rdpSimplify(reordered, Math.max(9, factor * diag));
+    if (simp.length > 5) {
+      const openVerts = pruneTinyMicroSides(simp.slice(0, -1), 0.14);
+      simp = [...openVerts, openVerts[0]];
+    }
     if (simp.length === 4) {
       const [p0, p1, p2] = simp;
       const area = Math.abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)) / 2;
@@ -573,6 +626,7 @@ export class HandwrittenEditor {
       const recognized = recognizeGeometry(this._currentStroke.points);
       if (recognized) {
         this._currentStroke.points = recognized.points;
+        this._currentStroke.snapped = true;
         this._shapedInPlace = true;
         this.render();
         if (this.onShapeSnap) this.onShapeSnap(recognized.type);
@@ -1070,6 +1124,7 @@ export class HandwrittenEditor {
           for (const [idx, origPts] of this._origStrokesMap.entries()) {
             const s = strokes[idx];
             if (!s) continue;
+            s.snapped = false;
             s.points = origPts.map((op) => {
               const dx = op.x - cx;
               const dy = op.y - cy;
@@ -1104,6 +1159,7 @@ export class HandwrittenEditor {
           for (const [idx, origPts] of this._origStrokesMap.entries()) {
             const s = strokes[idx];
             if (!s) continue;
+            s.snapped = false;
             s.points = origPts.map((op) => ({
               x: Math.round((h.ax + (op.x - h.ax) * sx) * 10) / 10,
               y: Math.round((h.ay + (op.y - h.ay) * sy) * 10) / 10,
@@ -1124,6 +1180,7 @@ export class HandwrittenEditor {
           for (const idx of this.selectedIndices) {
             const s = strokes[idx];
             if (!s) continue;
+            s.snapped = false;
             for (const p of s.points) {
               p.x = Math.round((p.x + dx) * 10) / 10;
               p.y = Math.round((p.y + dy) * 10) / 10;
@@ -1354,4 +1411,4 @@ export class HandwrittenEditor {
   _notify() {
     if (this.onStateChange) this.onStateChange();
   }
-}
+          }
