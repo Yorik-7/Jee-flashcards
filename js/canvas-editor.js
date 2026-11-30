@@ -3,8 +3,7 @@
 
 export const LOGICAL_W = 1200;
 export const LOGICAL_H = 750;
-
-export const PRESET_COLORS = [
+const PRESET_COLORS = [
   "#18181b", // Ink Black
   "#2563eb", // Royal Blue
   "#dc2626", // Crimson
@@ -15,7 +14,6 @@ export const PRESET_COLORS = [
 
 const ROTATE_CURSOR_URL =
   `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M21 12a9 9 0 1 1-3-6.7L21 8'/><path d='M21 3v5h-5'/></svg>") 10 10, grab`;
-
 export function drawPaperBackground(ctx, w, h, bgType = "plain") {
   ctx.save();
   ctx.fillStyle = "#ffffff";
@@ -48,8 +46,57 @@ export function drawPaperBackground(ctx, w, h, bgType = "plain") {
   }
   ctx.restore();
 }
+export function drawVectorGeometry(ctx, shape, color, baseWidth) {
+  ctx.save();
+  ctx.strokeStyle = color || "#18181b";
+  ctx.lineWidth = Math.max(1.5, baseWidth || 3);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.globalAlpha = 1;
+
+  ctx.beginPath();
+  if (shape.type === "line") {
+    ctx.moveTo(shape.x1, shape.y1);
+    ctx.lineTo(shape.x2, shape.y2);
+    ctx.stroke();
+  } else if (shape.type === "arc") {
+    ctx.moveTo(shape.x1, shape.y1);
+    ctx.quadraticCurveTo(shape.cx, shape.cy, shape.x2, shape.y2);
+    ctx.stroke();
+  } else if (shape.type === "ellipse") {
+    ctx.ellipse(shape.cx, shape.cy, shape.rx, shape.ry, shape.angle || 0, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (shape.type === "polygon") {
+    const v = shape.vertices;
+    if (v && v.length > 0) {
+      ctx.moveTo(v[0].x, v[0].y);
+      for (let i = 1; i < v.length; i++) ctx.lineTo(v[i].x, v[i].y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  } else if (shape.type === "arrow") {
+    ctx.moveTo(shape.x1, shape.y1);
+    ctx.lineTo(shape.x2, shape.y2);
+    ctx.stroke();
+
+    const ang = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
+    const hs = shape.headSize || 18;
+    const spread = Math.PI / 6;
+    ctx.beginPath();
+    ctx.moveTo(shape.x2 - hs * Math.cos(ang - spread), shape.y2 - hs * Math.sin(ang - spread));
+    ctx.lineTo(shape.x2, shape.y2);
+    ctx.lineTo(shape.x2 - hs * Math.cos(ang + spread), shape.y2 - hs * Math.sin(ang + spread));
+    ctx.stroke();
+  }
+  ctx.restore();
+}
 
 export function drawSingleStroke(ctx, stroke) {
+  if (stroke.shape && stroke.tool !== "highlighter") {
+    drawVectorGeometry(ctx, stroke.shape, stroke.color, stroke.width);
+    return;
+  }
+
   const pts = stroke.points;
   if (!pts || pts.length === 0) return;
 
@@ -61,7 +108,6 @@ export function drawSingleStroke(ctx, stroke) {
 
   const baseWidth = stroke.width || 3;
 
-  // Highlighter: constant width, constant intensity, NO pressure sensitivity, single continuous path
   if (stroke.tool === "highlighter") {
     ctx.globalAlpha = 0.32;
     ctx.globalCompositeOperation = "multiply";
@@ -93,21 +139,6 @@ export function drawSingleStroke(ctx, stroke) {
     return;
   }
 
-  // Snapped geometry: crisp segments with sharp corners
-  if (stroke.snapped && pts.length > 1) {
-    ctx.globalAlpha = 1;
-    ctx.lineWidth = Math.max(1.5, baseWidth);
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) {
-      ctx.lineTo(pts[i].x, pts[i].y);
-    }
-    ctx.stroke();
-    ctx.restore();
-    return;
-  }
-
-  // Pen: smooth quadratic Bezier segments with subtle pressure modulation
   ctx.globalAlpha = 1;
 
   if (pts.length === 1) {
@@ -153,7 +184,6 @@ export function drawSingleStroke(ctx, stroke) {
   }
   ctx.restore();
 }
-
 export function renderStrokesToCanvas(canvas, strokes = [], bgType = "plain") {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
@@ -176,7 +206,6 @@ export function renderStrokesToCanvas(canvas, strokes = [], bgType = "plain") {
   }
 }
 
-// --- Farthest-Vertex Corner Finding + Oriented Shape Beautification ---
 function distPtToSegment(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
   const dy = by - ay;
@@ -210,331 +239,796 @@ function getStrokeBBox(stroke) {
   return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
 }
 
-function smoothPenJitter(points) {
-  if (!points || points.length < 4) return points;
-  const out = [points[0]];
-  for (let i = 1; i < points.length - 1; i++) {
-    const prev = points[i - 1];
-    const curr = points[i];
-    const next = points[i + 1];
-    out.push({
-      x: Math.round((0.2 * prev.x + 0.6 * curr.x + 0.2 * next.x) * 10) / 10,
-      y: Math.round((0.2 * prev.y + 0.6 * curr.y + 0.2 * next.y) * 10) / 10,
-      p: curr.p !== undefined ? curr.p : 0.5
-    });
-  }
-  out.push(points[points.length - 1]);
-  return out;
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-function rdpSimplify(points, epsilon) {
-  if (points.length <= 2) return points;
-  const first = points[0];
-  const last = points[points.length - 1];
+function resamplePath(points, spacing = 4) {
+  if (points.length < 2) return points.slice();
+  const resampled = [points[0]];
+  let accum = 0;
+  let prev = points[0];
+
+  for (let i = 1; i < points.length; i++) {
+    let curr = points[i];
+    let d = dist(prev, curr);
+    while (accum + d >= spacing) {
+      const t = (spacing - accum) / d;
+      const nx = prev.x + t * (curr.x - prev.x);
+      const ny = prev.y + t * (curr.y - prev.y);
+      const np = { x: nx, y: ny };
+      resampled.push(np);
+      prev = np;
+      d = dist(prev, curr);
+      accum = 0;
+    }
+    accum += d;
+    prev = curr;
+  }
+  if (dist(resampled[resampled.length - 1], points[points.length - 1]) > spacing * 0.3) {
+    resampled.push(points[points.length - 1]);
+  }
+  return resampled;
+}
+
+function perpendicularDistance(pt, lineStart, lineEnd) {
+  const dx = lineEnd.x - lineStart.x;
+  const dy = lineEnd.y - lineStart.y;
+  const mag = Math.hypot(dx, dy);
+  if (mag === 0) return dist(pt, lineStart);
+  return Math.abs(dy * pt.x - dx * pt.y + lineEnd.x * lineStart.y - lineEnd.y * lineStart.x) / mag;
+}
+
+function rdp(points, epsilon) {
+  if (points.length < 3) return points.slice();
   let maxDist = 0;
   let index = 0;
-  for (let i = 1; i < points.length - 1; i++) {
-    const d = distPtToSegment(points[i].x, points[i].y, first.x, first.y, last.x, last.y);
+  const end = points.length - 1;
+
+  for (let i = 1; i < end; i++) {
+    const d = perpendicularDistance(points[i], points[0], points[end]);
     if (d > maxDist) {
       maxDist = d;
       index = i;
     }
   }
+
   if (maxDist > epsilon) {
-    const left = rdpSimplify(points.slice(0, index + 1), epsilon);
-    const right = rdpSimplify(points.slice(index), epsilon);
+    const left = rdp(points.slice(0, index + 1), epsilon);
+    const right = rdp(points.slice(index), epsilon);
     return left.slice(0, -1).concat(right);
   }
-  return [first, last];
+  return [points[0], points[end]];
 }
 
-function polyMeanError(points, verts) {
-  let errSum = 0;
-  for (const pt of points) {
-    let best = Infinity;
-    for (let i = 0; i < verts.length - 1; i++) {
-      const d = distPtToSegment(pt.x, pt.y, verts[i].x, verts[i].y, verts[i + 1].x, verts[i + 1].y);
-      if (d < best) best = d;
-    }
-    errSum += best;
+function computePCA(points) {
+  const n = points.length;
+  let mx = 0, my = 0;
+  for (const p of points) {
+    mx += p.x;
+    my += p.y;
   }
-  return errSum / points.length;
-}
+  mx /= n;
+  my /= n;
 
-function makeCleanRectFromQuad(q, avgP) {
-  // q = [p0, p1, p2, p3]
-  const cx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4;
-  const cy = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
-  // Estimate primary edge angle from edge 0->1 and opposite 3->2
-  const dx1 = q[1].x - q[0].x, dy1 = q[1].y - q[0].y;
-  const dx2 = q[2].x - q[3].x, dy2 = q[2].y - q[3].y;
-  let angle = Math.atan2(dy1 + dy2, dx1 + dx2);
-  // Snap to 0/90/180/-90 if within 10 deg
-  const snapped = Math.round(angle / (Math.PI / 2)) * (Math.PI / 2);
-  if (Math.abs(angle - snapped) <= (10 * Math.PI) / 180) angle = snapped;
+  let cxx = 0, cyy = 0, cxy = 0;
+  for (const p of points) {
+    const dx = p.x - mx;
+    const dy = p.y - my;
+    cxx += dx * dx;
+    cyy += dy * dy;
+    cxy += dx * dy;
+  }
+  cxx /= n;
+  cyy /= n;
+  cxy /= n;
 
-  const cosA = Math.cos(-angle), sinA = Math.sin(-angle);
-  let minU = Infinity, minV = Infinity, maxU = -Infinity, maxV = -Infinity;
-  for (const p of q) {
-    const u = (p.x - cx) * cosA - (p.y - cy) * sinA;
-    const v = (p.x - cx) * sinA + (p.y - cy) * cosA;
+  const trace = cxx + cyy;
+  const det = cxx * cyy - cxy * cxy;
+  const disc = Math.max(0, (trace * trace) / 4 - det);
+  const l1 = trace / 2 + Math.sqrt(disc);
+
+  let angle = 0;
+  if (Math.abs(cxy) > 1e-6) {
+    angle = Math.atan2(l1 - cxx, cxy);
+  } else if (cyy > cxx) {
+    angle = Math.PI / 2;
+  }
+
+  // Snap only near cardinal axes (0, ±π/2, ±π) within 5° so tilted rectangles keep their true angle
+  const cardinalAngles = [0, Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI];
+  for (const ca of cardinalAngles) {
+    if (Math.abs(angle - ca) < (5 * Math.PI) / 180) {
+      angle = ca;
+      break;
+    }
+  }
+
+  const cos = Math.cos(-angle);
+  const sin = Math.sin(-angle);
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+
+  for (const p of points) {
+    const dx = p.x - mx;
+    const dy = p.y - my;
+    const u = dx * cos - dy * sin;
+    const v = dx * sin + dy * cos;
     if (u < minU) minU = u;
-    if (v < minV) minV = v;
     if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
     if (v > maxV) maxV = v;
   }
-  const w = maxU - minU;
-  const h = maxV - minV;
-  const isSquare = Math.abs(w - h) / Math.max(w, h) < 0.16;
-  const hw = isSquare ? (w + h) / 4 : w / 2;
-  const hh = isSquare ? (w + h) / 4 : h / 2;
-  const cosR = Math.cos(angle), sinR = Math.sin(angle);
-  const pts = [
-    [-hw, -hh],
-    [hw, -hh],
-    [hw, hh],
-    [-hw, hh],
-    [-hw, -hh]
-  ].map(([u, v]) => ({
-    x: Math.round((cx + u * cosR - v * sinR) * 10) / 10,
-    y: Math.round((cy + u * sinR + v * cosR) * 10) / 10,
-    p: avgP
-  }));
-  return { type: isSquare ? "square" : "rectangle", points: pts };
+
+  const uMid = (minU + maxU) / 2;
+  const vMid = (minV + maxV) / 2;
+  const cx = mx + uMid * Math.cos(angle) - vMid * Math.sin(angle);
+  const cy = my + uMid * Math.sin(angle) + vMid * Math.cos(angle);
+
+  return {
+    cx,
+    cy,
+    angle,
+    width: maxU - minU,
+    height: maxV - minV
+  };
 }
 
-function pruneTinyMicroSides(verts, maxSideRatio = 0.08) {
+function pathLength(pts) {
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) len += dist(pts[i], pts[i - 1]);
+  return len;
+}
+
+function detectArrowhead(pts) {
+  if (pts.length < 12) return null;
+  const n = pts.length;
+  const totalLen = pathLength(pts);
+  const lookbackDist = Math.min(totalLen * 0.35, 75);
+
+  let splitIdx = n - 1;
+  let accum = 0;
+  for (let i = n - 1; i > 0; i--) {
+    accum += dist(pts[i], pts[i - 1]);
+    if (accum >= lookbackDist) {
+      splitIdx = i;
+      break;
+    }
+  }
+
+  if (splitIdx < 5) return null;
+
+  const shaftPts = pts.slice(0, splitIdx + 1);
+  const headPts = pts.slice(splitIdx);
+
+  const shaftStart = shaftPts[0];
+  const shaftEnd = shaftPts[shaftPts.length - 1];
+  const shaftChord = dist(shaftStart, shaftEnd);
+  const shaftLen = pathLength(shaftPts);
+
+  if (shaftChord < 35 || shaftChord / shaftLen < 0.90) return null;
+
+  const simplifiedHead = rdp(headPts, 6);
+  if (simplifiedHead.length < 3 || simplifiedHead.length > 5) return null;
+
+  const shaftAngle = Math.atan2(shaftEnd.y - shaftStart.y, shaftEnd.x - shaftStart.x);
+  let maxLateral = 0;
+  let tip = shaftEnd;
+  let maxForward = -Infinity;
+
+  for (const p of headPts) {
+    const dx = p.x - shaftEnd.x;
+    const dy = p.y - shaftEnd.y;
+    const forward = dx * Math.cos(shaftAngle) + dy * Math.sin(shaftAngle);
+    const lateral = Math.abs(-dx * Math.sin(shaftAngle) + dy * Math.cos(shaftAngle));
+    if (lateral > maxLateral) maxLateral = lateral;
+    if (forward > maxForward) {
+      maxForward = forward;
+      tip = p;
+    }
+  }
+
+  if (maxLateral > 8 && maxLateral < shaftChord * 0.5) {
+    return {
+      type: "arrow",
+      label: "Arrow",
+      x1: shaftStart.x,
+      y1: shaftStart.y,
+      x2: tip.x,
+      y2: tip.y,
+      headSize: Math.max(14, Math.min(28, maxLateral * 1.35))
+    };
+  }
+  return null;
+}
+
+function detectStar(pts, cx, cy, outerR) {
+  if (pts.length < 32) return false;
+  const radii = pts.map(p => dist(p, { x: cx, y: cy }));
+  const minR = Math.min(...radii);
+  const maxR = Math.max(...radii);
+  if (maxR < 20 || minR / maxR > 0.58) return false;
+
+  const smoothed = radii.map((r, i) => {
+    const prev = radii[(i - 1 + radii.length) % radii.length];
+    const next = radii[(i + 1) % radii.length];
+    return (prev + r + next) / 3;
+  });
+
+  let peaks = 0;
+  let valleys = 0;
+  const minProminence = outerR * 0.28;
+
+  for (let i = 1; i < smoothed.length - 1; i++) {
+    if (smoothed[i] > smoothed[i - 1] && smoothed[i] > smoothed[i + 1] && smoothed[i] > outerR * 0.78) {
+      peaks++;
+    }
+    if (smoothed[i] < smoothed[i - 1] && smoothed[i] < smoothed[i + 1] && (outerR - smoothed[i]) > minProminence) {
+      valleys++;
+    }
+  }
+  return peaks === 5 && valleys >= 4;
+}
+
+function angleBetweenSegments(pPrev, pCurr, pNext) {
+  const v1x = pPrev.x - pCurr.x;
+  const v1y = pPrev.y - pCurr.y;
+  const v2x = pNext.x - pCurr.x;
+  const v2y = pNext.y - pCurr.y;
+  const mag1 = Math.hypot(v1x, v1y);
+  const mag2 = Math.hypot(v2x, v2y);
+  if (mag1 < 1e-4 || mag2 < 1e-4) return Math.PI;
+  const cosTheta = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (mag1 * mag2)));
+  return Math.acos(cosTheta);
+}
+
+function prunePolygonVertices(verts) {
   let v = verts.slice();
   let changed = true;
-  while (changed && v.length > 4) {
+
+  while (changed && v.length > 3) {
     changed = false;
     const n = v.length;
-    const lens = [];
-    let maxLen = 0;
+    const edges = [];
+    let maxEdge = 0;
+
     for (let i = 0; i < n; i++) {
-      const a = v[i];
-      const b = v[(i + 1) % n];
-      const d = Math.hypot(b.x - a.x, b.y - a.y);
-      lens.push(d);
-      if (d > maxLen) maxLen = d;
+      const len = dist(v[i], v[(i + 1) % n]);
+      edges.push(len);
+      if (len > maxEdge) maxEdge = len;
     }
-    let minIdx = 0;
+
+    let shortestIdx = 0;
     for (let i = 1; i < n; i++) {
-      if (lens[i] < lens[minIdx]) minIdx = i;
+      if (edges[i] < edges[shortestIdx]) shortestIdx = i;
     }
-    if (maxLen > 0 && lens[minIdx] <= maxLen * maxSideRatio) {
-      const iA = minIdx;
-      const iB = (minIdx + 1) % n;
-      const mid = { x: (v[iA].x + v[iB].x) / 2, y: (v[iA].y + v[iB].y) / 2 };
+
+    // Only collapse genuinely tiny micro-segments (<= 6% of the longest line)
+    if (maxEdge > 0 && edges[shortestIdx] <= maxEdge * 0.06) {
+      const iA = shortestIdx;
+      const iB = (shortestIdx + 1) % n;
+      const pPrev = v[(iA - 1 + n) % n];
+      const pA = v[iA];
+      const pB = v[iB];
+      const pNext = v[(iB + 1) % n];
+
+      const denom = (pPrev.x - pA.x) * (pNext.y - pB.y) - (pPrev.y - pA.y) * (pNext.x - pB.x);
+      let mergedPt = { x: (pA.x + pB.x) / 2, y: (pA.y + pB.y) / 2 };
+
+      if (Math.abs(denom) > 1e-4) {
+        const t = ((pPrev.x - pNext.x) * (pNext.y - pB.y) - (pPrev.y - pNext.y) * (pNext.x - pB.x)) / denom;
+        const ix = pPrev.x + t * (pA.x - pPrev.x);
+        const iy = pPrev.y + t * (pA.y - pPrev.y);
+        if (dist({ x: ix, y: iy }, mergedPt) < maxEdge * 0.25) {
+          mergedPt = { x: ix, y: iy };
+        }
+      }
+
       const nextV = [];
       for (let k = 0; k < n; k++) {
-        if (k === iA) nextV.push(mid);
-        else if (k !== iB) nextV.push(v[k]);
+        if (k === iA) {
+          nextV.push(mergedPt);
+        } else if (k !== iB) {
+          nextV.push(v[k]);
+        }
       }
       v = nextV;
       changed = true;
+      continue;
+    }
+
+    let flattestIdx = -1;
+    let maxAngle = 0;
+    for (let i = 0; i < n; i++) {
+      const ang = angleBetweenSegments(v[(i - 1 + n) % n], v[i], v[(i + 1) % n]);
+      if (ang > maxAngle) {
+        maxAngle = ang;
+        flattestIdx = i;
+      }
+    }
+    if (maxAngle > (154 * Math.PI) / 180) {
+      v.splice(flattestIdx, 1);
+      changed = true;
     }
   }
+
   return v;
 }
 
-function makeEqualSidePolygon(verts, avgP) {
-  const n = verts.length;
-  if (n < 5) return null;
+function countSharpCorners(closedPts, diag) {
+  const step = Math.max(2, Math.round((diag * 0.06) / 4));
+  const n = closedPts.length - 1;
+  if (n < step * 4) return 0;
+
+  const turnAngles = [];
+  for (let i = 0; i < n; i++) {
+    const pPrev = closedPts[(i - step + n) % n];
+    const pCurr = closedPts[i];
+    const pNext = closedPts[(i + step) % n];
+    const interior = angleBetweenSegments(pPrev, pCurr, pNext);
+    turnAngles.push(Math.PI - interior);
+  }
+
+  let sharpCount = 0;
+  const minCornerTurn = (36 * Math.PI) / 180;
+  const minSpacing = Math.max(3, Math.floor(n / 10));
+  let lastPeakIdx = -minSpacing;
+
+  for (let i = 0; i < n; i++) {
+    const prev = turnAngles[(i - 1 + n) % n];
+    const curr = turnAngles[i];
+    const next = turnAngles[(i + 1) % n];
+    if (curr >= prev && curr > next && curr > minCornerTurn && (i - lastPeakIdx) >= minSpacing) {
+      sharpCount++;
+      lastPeakIdx = i;
+    }
+  }
+  return sharpCount;
+}
+
+function buildEquilateralPolygon(verts, sides) {
   let cx = 0, cy = 0;
   for (const p of verts) {
     cx += p.x;
     cy += p.y;
   }
-  cx /= n;
-  cy /= n;
+  cx /= verts.length;
+  cy /= verts.length;
 
   let avgR = 0;
   for (const p of verts) {
-    avgR += Math.hypot(p.x - cx, p.y - cy);
+    avgR += dist(p, { x: cx, y: cy });
   }
-  avgR /= n;
-  if (avgR < 14) return null;
+  avgR /= verts.length;
 
-  const baseAngle = Math.atan2(verts[0].y - cy, verts[0].x - cx);
-  const pts = [];
-  for (let i = 0; i <= n; i++) {
-    const theta = baseAngle + (i * 2 * Math.PI) / n;
-    pts.push({
-      x: Math.round((cx + avgR * Math.cos(theta)) * 10) / 10,
-      y: Math.round((cy + avgR * Math.sin(theta)) * 10) / 10,
-      p: avgP
+  let startAngle = Math.atan2(verts[0].y - cy, verts[0].x - cx);
+  if (Math.abs(startAngle - (-Math.PI / 2)) < (10 * Math.PI) / 180) {
+    startAngle = -Math.PI / 2;
+  }
+
+  const poly = [];
+  for (let i = 0; i < sides; i++) {
+    const theta = startAngle + (i * 2 * Math.PI) / sides;
+    poly.push({
+      x: cx + avgR * Math.cos(theta),
+      y: cy + avgR * Math.sin(theta)
     });
   }
-  return { type: `polygon_${n}`, points: pts };
+
+  const sideLen = Math.round(2 * avgR * Math.sin(Math.PI / sides));
+  const names = { 5: "Regular Pentagon", 6: "Regular Hexagon", 7: "Regular Heptagon", 8: "Regular Octagon" };
+  return {
+    type: "polygon",
+    label: `${names[sides] || `${sides}-Gon`} (${sides} equal sides)`,
+    cx,
+    cy,
+    radius: avgR,
+    sides,
+    startAngle,
+    sideLen,
+    vertices: poly
+  };
 }
 
-export function recognizeGeometry(points) {
-  if (!points || points.length < 6) return null;
-  let totalLen = 0;
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  let sumP = 0, mx = 0, my = 0;
-  for (let i = 0; i < points.length; i++) {
-    const pt = points[i];
-    if (pt.x < minX) minX = pt.x;
-    if (pt.y < minY) minY = pt.y;
-    if (pt.x > maxX) maxX = pt.x;
-    if (pt.y > maxY) maxY = pt.y;
-    mx += pt.x;
-    my += pt.y;
-    sumP += pt.p !== undefined ? pt.p : 0.5;
-    if (i > 0) totalLen += Math.hypot(pt.x - points[i - 1].x, pt.y - points[i - 1].y);
-  }
-  if (totalLen < 42) return null;
+function recognizeShape(rawPoints) {
+  if (rawPoints.length < 6) return null;
 
-  mx /= points.length;
-  my /= points.length;
-  const avgP = Math.round((sumP / points.length) * 100) / 100;
-  const start = points[0];
-  const end = points[points.length - 1];
-  const endDist = Math.hypot(end.x - start.x, end.y - start.y);
+  const pts = resamplePath(rawPoints, 4);
+  const totalLen = pathLength(pts);
+  if (totalLen < 24) return null;
 
-  // 1. Straight Line (with 15-degree / H / V snapping when close)
-  if (endDist >= 40 && totalLen / endDist < 1.15) {
-    let maxDev = 0;
-    for (const pt of points) {
-      const d = distPtToSegment(pt.x, pt.y, start.x, start.y, end.x, end.y);
-      if (d > maxDev) maxDev = d;
-    }
-    if (maxDev <= Math.max(10, 0.06 * endDist)) {
-      let ex = end.x;
-      let ey = end.y;
-      const rawAngle = Math.atan2(ey - start.y, ex - start.x);
-      const snapAngle = Math.round(rawAngle / (Math.PI / 12)) * (Math.PI / 12);
-      if (Math.abs(rawAngle - snapAngle) <= (6 * Math.PI) / 180) {
-        ex = start.x + endDist * Math.cos(snapAngle);
-        ey = start.y + endDist * Math.sin(snapAngle);
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const endGap = dist(first, last);
+  const pca = computePCA(pts);
+  const diag = Math.hypot(pca.width, pca.height);
+
+  const arrow = detectArrowhead(pts);
+  if (arrow) return arrow;
+
+  const isClosed = endGap < Math.max(28, diag * 0.24);
+
+  if (!isClosed) {
+    const straightness = endGap / totalLen;
+    if (straightness > 0.93) {
+      let x1 = first.x, y1 = first.y, x2 = last.x, y2 = last.y;
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const step = Math.PI / 12;
+      const snappedAng = Math.round(ang / step) * step;
+      if (Math.abs(ang - snappedAng) < (6 * Math.PI) / 180) {
+        const len = dist(first, last);
+        x2 = x1 + len * Math.cos(snappedAng);
+        y2 = y1 + len * Math.sin(snappedAng);
       }
-      const linePts = [];
-      for (let i = 0; i <= 6; i++) {
-        const t = i / 6;
-        linePts.push({
-          x: Math.round((start.x + (ex - start.x) * t) * 10) / 10,
-          y: Math.round((start.y + (ey - start.y) * t) * 10) / 10,
-          p: avgP
-        });
-      }
-      return { type: "line", points: linePts };
+      return {
+        type: "line",
+        label: "Straight Line",
+        x1, y1, x2, y2
+      };
     }
-  }
 
-  // Must be closed enough for polygons / circles (keeps handwriting as ink)
-  const wBox = maxX - minX;
-  const hBox = maxY - minY;
-  const diag = Math.hypot(wBox, hBox);
-  if (wBox < 26 || hBox < 26 || endDist > Math.max(55, 0.28 * totalLen)) {
-    return null;
+    const midPt = pts[Math.floor(pts.length / 2)];
+    const ctrl = {
+      x: 2 * midPt.x - 0.5 * (first.x + last.x),
+      y: 2 * midPt.y - 0.5 * (first.y + last.y)
+    };
+    return {
+      type: "arc",
+      label: "Smooth Curve",
+      x1: first.x,
+      y1: first.y,
+      cx: ctrl.x,
+      cy: ctrl.y,
+      x2: last.x,
+      y2: last.y
+    };
   }
 
-  // 2. Circle / Ellipse check first with tight radial tolerance (squares have corners at ~1.41x radius so they fail this)
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const rx = wBox / 2;
-  const ry = hBox / 2;
-  if (rx > 12 && ry > 12) {
-    let radErr = 0;
-    for (const pt of points) {
-      const nx = (pt.x - cx) / rx;
-      const ny = (pt.y - cy) / ry;
-      radErr += Math.abs(nx * nx + ny * ny - 1);
+  const closedPts = pts.slice();
+  closedPts.push({ x: first.x, y: first.y });
+
+  const rx = pca.width / 2;
+  const ry = pca.height / 2;
+  let radialErrSum = 0;
+  const cos = Math.cos(-pca.angle);
+  const sin = Math.sin(-pca.angle);
+
+  for (const p of closedPts) {
+    const dx = p.x - pca.cx;
+    const dy = p.y - pca.cy;
+    const u = (dx * cos - dy * sin) / Math.max(1, rx);
+    const v = (dx * sin + dy * cos) / Math.max(1, ry);
+    const normR = Math.hypot(u, v);
+    radialErrSum += Math.abs(normR - 1);
+  }
+  const meanEllipseErr = radialErrSum / closedPts.length;
+  const sharpCorners = countSharpCorners(closedPts, diag);
+
+  if (meanEllipseErr < 0.115 && sharpCorners <= 2) {
+    const aspect = Math.min(rx, ry) / Math.max(rx, ry);
+    if (aspect > 0.84) {
+      const r = (rx + ry) / 2;
+      return {
+        type: "ellipse",
+        label: "Circle",
+        cx: pca.cx,
+        cy: pca.cy,
+        rx: r,
+        ry: r,
+        angle: 0
+      };
     }
-    const meanRadErr = radErr / points.length;
-    const expectedCirc = Math.PI * (3 * (rx + ry) - Math.sqrt((3 * rx + ry) * (rx + 3 * ry)));
-    if (meanRadErr < 0.14 && totalLen > expectedCirc * 0.78 && totalLen < expectedCirc * 1.28) {
-      const isCircle = Math.abs(rx - ry) / Math.max(rx, ry) < 0.18;
-      const finalRx = isCircle ? (rx + ry) / 2 : rx;
-      const finalRy = isCircle ? (rx + ry) / 2 : ry;
-      const ellipsePts = [];
-      for (let i = 0; i <= 48; i++) {
-        const a = (i / 48) * Math.PI * 2;
-        ellipsePts.push({
-          x: Math.round((cx + finalRx * Math.cos(a)) * 10) / 10,
-          y: Math.round((cy + finalRy * Math.sin(a)) * 10) / 10,
-          p: avgP
-        });
-      }
-      return { type: isCircle ? "circle" : "ellipse", points: ellipsePts };
-    }
+    return {
+      type: "ellipse",
+      label: "Ellipse",
+      cx: pca.cx,
+      cy: pca.cy,
+      rx,
+      ry,
+      angle: pca.angle
+    };
   }
 
-  // 3. Reorder closed loop to start at the vertex farthest from centroid (fixes mid-edge starts!)
-  let farIdx = 0;
-  let farDist = -1;
-  for (let i = 0; i < points.length; i++) {
-    const d = Math.hypot(points[i].x - mx, points[i].y - my);
-    if (d > farDist) {
-      farDist = d;
-      farIdx = i;
-    }
-  }
-  const reordered = [...points.slice(farIdx), ...points.slice(0, farIdx), points[farIdx]];
-
-  // 4. Polygon Corner Finding (3 corners = Triangle, 4 corners = Rectangle/Square/Quad, 5+ = Equal-sided Polygon)
-  const maxPolyErr = Math.max(12, 0.068 * diag);
-  for (const factor of [0.055, 0.075, 0.095, 0.115]) {
-    let simp = rdpSimplify(reordered, Math.max(9, factor * diag));
-    if (simp.length > 5) {
-      const prunedVerts = pruneTinyMicroSides(simp.slice(0, -1), 0.08);
-      simp = [...prunedVerts, prunedVerts[0]];
-    }
-    if (simp.length === 4) {
-      const [p0, p1, p2] = simp;
-      const area = Math.abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)) / 2;
-      if (area > 0.15 * wBox * hBox && polyMeanError(points, simp) <= maxPolyErr) {
-        const triPts = [p0, p1, p2, p0].map((c) => ({
-          x: Math.round(c.x * 10) / 10,
-          y: Math.round(c.y * 10) / 10,
-          p: avgP
-        }));
-        return { type: "triangle", points: triPts };
-      }
-    } else if (simp.length === 5) {
-      const quad = simp.slice(0, 4);
-      if (polyMeanError(points, simp) <= maxPolyErr) {
-        let rightAngles = 0;
-        for (let i = 0; i < 4; i++) {
-          const prev = quad[(i + 3) % 4];
-          const curr = quad[i];
-          const next = quad[(i + 1) % 4];
-          const v1x = prev.x - curr.x, v1y = prev.y - curr.y;
-          const v2x = next.x - curr.x, v2y = next.y - curr.y;
-          const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
-          if (l1 > 10 && l2 > 10) {
-            const cosT = Math.abs((v1x * v2x + v1y * v2y) / (l1 * l2));
-            if (cosT < 0.34) rightAngles++;
-          }
-        }
-        if (rightAngles >= 3) {
-          return makeCleanRectFromQuad(quad, avgP);
-        }
-        const polyPts = [...quad, quad[0]].map((c) => ({
-          x: Math.round(c.x * 10) / 10,
-          y: Math.round(c.y * 10) / 10,
-          p: avgP
-        }));
-        return { type: "quad", points: polyPts };
-      }
-    } else if (simp.length >= 6 && simp.length <= 9) {
-      const verts = simp.slice(0, -1);
-      if (polyMeanError(points, simp) <= maxPolyErr * 1.15) {
-        const eqPoly = makeEqualSidePolygon(verts, avgP);
-        if (eqPoly) return eqPoly;
-      }
-    }
+  const epsilon = Math.max(7, diag * 0.048);
+  let simplified = rdp(closedPts, epsilon);
+  if (simplified.length > 1 && dist(simplified[0], simplified[simplified.length - 1]) < epsilon * 1.2) {
+    simplified.pop();
   }
 
-  return null;
+  if (simplified.length >= 8 && detectStar(closedPts, pca.cx, pca.cy, Math.max(pca.width, pca.height) / 2)) {
+    const outerR = Math.max(pca.width, pca.height) / 2;
+    const innerR = outerR * 0.42;
+    const starVerts = [];
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      starVerts.push({
+        x: pca.cx + r * Math.cos(a),
+        y: pca.cy + r * Math.sin(a)
+      });
+    }
+    return {
+      type: "polygon",
+      label: "5-Point Star",
+      cx: pca.cx,
+      cy: pca.cy,
+      radius: outerR,
+      sides: 10,
+      vertices: starVerts
+    };
+  }
+
+  let corners = prunePolygonVertices(simplified);
+
+  if (corners.length === 3) {
+    return {
+      type: "polygon",
+      label: "Triangle",
+      vertices: corners
+    };
+  }
+
+  if (corners.length === 4) {
+    const c0 = corners[0], c1 = corners[1], c2 = corners[2], c3 = corners[3];
+    const d01 = dist(c0, c1);
+    const d12 = dist(c1, c2);
+    const d23 = dist(c2, c3);
+    const d30 = dist(c3, c0);
+    const oppMatch = Math.abs(d01 - d23) / Math.max(d01, d23) < 0.34 &&
+                     Math.abs(d12 - d30) / Math.max(d12, d30) < 0.34;
+
+    if (oppMatch) {
+      const aspect = Math.min(pca.width, pca.height) / Math.max(pca.width, pca.height);
+      const isSquare = aspect > 0.87;
+      const w = isSquare ? (pca.width + pca.height) / 2 : pca.width;
+      const h = isSquare ? w : pca.height;
+      const hw = w / 2;
+      const hh = h / 2;
+      const c = Math.cos(pca.angle);
+      const s = Math.sin(pca.angle);
+
+      const local = [
+        { x: -hw, y: -hh },
+        { x:  hw, y: -hh },
+        { x:  hw, y:  hh },
+        { x: -hw, y:  hh }
+      ];
+      const rectVerts = local.map(pt => ({
+        x: pca.cx + pt.x * c - pt.y * s,
+        y: pca.cy + pt.x * s + pt.y * c
+      }));
+
+      return {
+        type: "polygon",
+        label: isSquare ? "Square" : "Rectangle",
+        isRect: true,
+        cx: pca.cx,
+        cy: pca.cy,
+        width: w,
+        height: h,
+        angle: pca.angle,
+        vertices: rectVerts
+      };
+    }
+
+    return {
+      type: "polygon",
+      label: "Quadrilateral",
+      vertices: corners
+    };
+  }
+
+  if (corners.length >= 5 && corners.length <= 8 && sharpCorners >= 4) {
+    return buildEquilateralPolygon(corners, corners.length);
+  }
+
+  const aspect = Math.min(rx, ry) / Math.max(rx, ry);
+  if (aspect > 0.84) {
+    const r = (rx + ry) / 2;
+    return {
+      type: "ellipse",
+      label: "Circle",
+      cx: pca.cx,
+      cy: pca.cy,
+      rx: r,
+      ry: r,
+      angle: 0
+    };
+  }
+  return {
+    type: "ellipse",
+    label: "Ellipse",
+    cx: pca.cx,
+    cy: pca.cy,
+    rx,
+    ry,
+    angle: pca.angle
+  };
 }
 
+function sampleShapePoints(shape, count = 80) {
+  const out = [];
+  if (shape.type === "line") {
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      out.push({
+        x: shape.x1 + (shape.x2 - shape.x1) * t,
+        y: shape.y1 + (shape.y2 - shape.y1) * t
+      });
+    }
+  } else if (shape.type === "arc") {
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      const mt = 1 - t;
+      out.push({
+        x: mt * mt * shape.x1 + 2 * mt * t * shape.cx + t * t * shape.x2,
+        y: mt * mt * shape.y1 + 2 * mt * t * shape.cy + t * t * shape.y2
+      });
+    }
+  } else if (shape.type === "ellipse") {
+    const c = Math.cos(shape.angle || 0);
+    const s = Math.sin(shape.angle || 0);
+    for (let i = 0; i < count; i++) {
+      const a = (i / (count - 1)) * Math.PI * 2;
+      const lx = shape.rx * Math.cos(a);
+      const ly = shape.ry * Math.sin(a);
+      out.push({
+        x: shape.cx + lx * c - ly * s,
+        y: shape.cy + lx * s + ly * c
+      });
+    }
+  } else if (shape.type === "polygon") {
+    const verts = shape.vertices;
+    const n = verts.length;
+    const perEdge = Math.max(2, Math.floor(count / n));
+    for (let e = 0; e < n; e++) {
+      const a = verts[e];
+      const b = verts[(e + 1) % n];
+      for (let k = 0; k < perEdge; k++) {
+        const t = k / perEdge;
+        out.push({
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t
+        });
+      }
+    }
+    out.push({ x: verts[0].x, y: verts[0].y });
+  } else if (shape.type === "arrow") {
+    const ang = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
+    const hs = shape.headSize || 18;
+    const spread = Math.PI / 6;
+    const w1 = { x: shape.x2 - hs * Math.cos(ang - spread), y: shape.y2 - hs * Math.sin(ang - spread) };
+    const w2 = { x: shape.x2 - hs * Math.cos(ang + spread), y: shape.y2 - hs * Math.sin(ang + spread) };
+    const half = Math.max(4, Math.floor(count * 0.6));
+    for (let i = 0; i < half; i++) {
+      const t = i / (half - 1);
+      out.push({ x: shape.x1 + (shape.x2 - shape.x1) * t, y: shape.y1 + (shape.y2 - shape.y1) * t });
+    }
+    out.push(w1, { x: shape.x2, y: shape.y2 }, w2);
+  }
+  return out;
+}
+
+function resampleFixedCount(points, count) {
+  if (points.length === 0) return [];
+  if (points.length === 1) return Array(count).fill(points[0]);
+  const total = pathLength(points);
+  const step = total / (count - 1);
+  const out = [points[0]];
+  let accum = 0;
+  let prev = points[0];
+
+  for (let i = 1; i < points.length && out.length < count - 1; i++) {
+    let curr = points[i];
+    let d = dist(prev, curr);
+    while (accum + d >= step && out.length < count - 1 && d > 1e-6) {
+      const t = (step - accum) / d;
+      const np = { x: prev.x + t * (curr.x - prev.x), y: prev.y + t * (curr.y - prev.y) };
+      out.push(np);
+      prev = np;
+      d = dist(prev, curr);
+      accum = 0;
+    }
+    accum += d;
+    prev = curr;
+  }
+  while (out.length < count) out.push(points[points.length - 1]);
+  return out;
+}
+
+function shapeToStrokePoints(shape, avgP = 0.5) {
+  let raw = [];
+  if (shape.type === "line") {
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6;
+      raw.push({ x: shape.x1 + (shape.x2 - shape.x1) * t, y: shape.y1 + (shape.y2 - shape.y1) * t });
+    }
+  } else if (shape.type === "arc") {
+    raw = sampleShapePoints(shape, 28);
+  } else if (shape.type === "ellipse") {
+    raw = sampleShapePoints(shape, 49);
+  } else if (shape.type === "polygon") {
+    raw = [...shape.vertices, shape.vertices[0]];
+  } else if (shape.type === "arrow") {
+    const ang = Math.atan2(shape.y2 - shape.y1, shape.x2 - shape.x1);
+    const hs = shape.headSize || 18;
+    const spread = Math.PI / 6;
+    const w1 = { x: shape.x2 - hs * Math.cos(ang - spread), y: shape.y2 - hs * Math.sin(ang - spread) };
+    const w2 = { x: shape.x2 - hs * Math.cos(ang + spread), y: shape.y2 - hs * Math.sin(ang + spread) };
+    raw = [{ x: shape.x1, y: shape.y1 }, { x: shape.x2, y: shape.y2 }, w1, { x: shape.x2, y: shape.y2 }, w2];
+  }
+  return raw.map((pt) => ({
+    x: Math.round(pt.x * 10) / 10,
+    y: Math.round(pt.y * 10) / 10,
+    p: avgP
+  }));
+}
+
+function updateSnappedShapeWithPointer(shape, pt) {
+  if (shape.type === "line" || shape.type === "arrow") {
+    shape.x2 = pt.x;
+    shape.y2 = pt.y;
+  } else if (shape.type === "ellipse") {
+    const dx = pt.x - shape.cx;
+    const dy = pt.y - shape.cy;
+    const r = Math.max(12, Math.hypot(dx, dy));
+    if (shape.label === "Circle") {
+      shape.rx = r;
+      shape.ry = r;
+    } else {
+      const aspect = shape.ry / Math.max(1, shape.rx);
+      shape.rx = r;
+      shape.ry = Math.max(10, r * aspect);
+      shape.angle = Math.atan2(dy, dx);
+    }
+  } else if (shape.type === "polygon" && shape.isRect) {
+    const dx = pt.x - shape.cx;
+    const dy = pt.y - shape.cy;
+    const diagR = Math.max(16, Math.hypot(dx, dy));
+    const baseDiag = Math.hypot(shape.origWidth, shape.origHeight);
+    const scale = diagR / Math.max(1, baseDiag / 2);
+
+    const newW = shape.origWidth * scale;
+    const newH = shape.origHeight * scale;
+    const baseCornerAngle = Math.atan2(shape.origHeight / 2, shape.origWidth / 2);
+    const newAngle = Math.atan2(dy, dx) - baseCornerAngle;
+
+    const hw = newW / 2;
+    const hh = newH / 2;
+    const c = Math.cos(newAngle);
+    const s = Math.sin(newAngle);
+
+    const local = [
+      { x: -hw, y: -hh },
+      { x:  hw, y: -hh },
+      { x:  hw, y:  hh },
+      { x: -hw, y:  hh }
+    ];
+    shape.vertices = local.map(v => ({
+      x: shape.cx + v.x * c - v.y * s,
+      y: shape.cy + v.x * s + v.y * c
+    }));
+  } else if (shape.type === "polygon" && shape.cx !== undefined && shape.origVertices) {
+    const dx = pt.x - shape.cx;
+    const dy = pt.y - shape.cy;
+    const newR = Math.max(14, Math.hypot(dx, dy));
+    const newAngle = Math.atan2(dy, dx);
+    const dTheta = newAngle - shape.baseAngle;
+    const scale = newR / Math.max(1, shape.baseRadius);
+
+    shape.vertices = shape.origVertices.map(v => {
+      const vx = (v.x - shape.cx) * scale;
+      const vy = (v.y - shape.cy) * scale;
+      return {
+        x: shape.cx + vx * Math.cos(dTheta) - vy * Math.sin(dTheta),
+        y: shape.cy + vx * Math.sin(dTheta) + vy * Math.cos(dTheta)
+      };
+    });
+  }
+}
 export class HandwrittenEditor {
   constructor(canvasEl, onStateChange, onShapeSnap = null) {
     this.canvas = canvasEl;
-    this.ctx = canvasEl.getContext("2d");
+    this.ctx = canvasEl.getContext("2d", { desynchronized: true });
     this.onStateChange = onStateChange;
     this.onShapeSnap = onShapeSnap;
 
@@ -549,8 +1043,8 @@ export class HandwrittenEditor {
     this.brushSize = 3;
     this.zoom = 1;
     this.stylusOnly = false;
-    this.holdShapeDelayMs = 380;
-    this.holdMoveTolerance = 14;
+    this.holdShapeDelayMs = 420;
+    this.holdMoveTolerance = 9;
     this.dirty = false;
 
     this.selectedIndices = [];
@@ -584,6 +1078,10 @@ export class HandwrittenEditor {
     this._holdTimer = null;
     this._holdAnchorPt = null;
     this._shapedInPlace = false;
+    this._snappedShape = null;
+    this._snapPulse = null;
+    this._snappedAvgP = 0.5;
+    this._morphAnim = null;
 
     this._bindEvents();
   }
@@ -660,13 +1158,35 @@ export class HandwrittenEditor {
       if (!this._drawing || !this._currentStroke || this._currentStroke.tool !== "pen" || this._shapedInPlace) {
         return;
       }
-      const recognized = recognizeGeometry(this._currentStroke.points);
+      const recognized = recognizeShape(this._currentStroke.points);
       if (recognized) {
-        this._currentStroke.points = recognized.points;
-        this._currentStroke.snapped = true;
+        const rawPts = this._currentStroke.points;
+        const avgP = Math.round((rawPts.reduce((s, p) => s + (p.p ?? 0.5), 0) / rawPts.length) * 100) / 100;
+        this._snappedAvgP = avgP;
+        if (recognized.type === "polygon" && recognized.isRect) {
+          recognized.origWidth = recognized.width;
+          recognized.origHeight = recognized.height;
+        } else if (recognized.type === "polygon" && recognized.cx !== undefined) {
+          recognized.origVertices = recognized.vertices.map((v) => ({ ...v }));
+          recognized.baseRadius = Math.max(1, dist(pt, { x: recognized.cx, y: recognized.cy }));
+          recognized.baseAngle = Math.atan2(pt.y - recognized.cy, pt.x - recognized.cx);
+        }
+
+        const N = 84;
+        this._morphAnim = {
+          startTime: performance.now(),
+          duration: 180,
+          fromPts: resampleFixedCount(rawPts, N),
+          toPts: sampleShapePoints(recognized, N)
+        };
+
+        this._snappedShape = recognized;
+        this._currentStroke.shape = structuredClone(recognized);
+        this._currentStroke.points = shapeToStrokePoints(recognized, avgP);
         this._shapedInPlace = true;
+        this._snapPulse = { x: pt.x, y: pt.y, startTime: performance.now() };
         this.render();
-        if (this.onShapeSnap) this.onShapeSnap(recognized.type);
+        if (this.onShapeSnap) this.onShapeSnap(recognized.label || recognized.type);
       }
     }, this.holdShapeDelayMs);
   }
@@ -847,7 +1367,31 @@ export class HandwrittenEditor {
       drawSingleStroke(this.ctx, s);
     }
     if (this._currentStroke) {
-      drawSingleStroke(this.ctx, this._currentStroke);
+      if (this._morphAnim) {
+        const elapsed = performance.now() - this._morphAnim.startTime;
+        const rawT = Math.min(1, elapsed / this._morphAnim.duration);
+        const t = 1 - Math.pow(1 - rawT, 3);
+        const interpPts = this._morphAnim.fromPts.map((p, i) => {
+          const target = this._morphAnim.toPts[i] || p;
+          return {
+            x: p.x + (target.x - p.x) * t,
+            y: p.y + (target.y - p.y) * t,
+            p: this._snappedAvgP
+          };
+        });
+        drawSingleStroke(this.ctx, {
+          tool: "pen",
+          color: this._currentStroke.color,
+          width: this._currentStroke.width,
+          points: interpPts
+        });
+        if (rawT >= 1) {
+          this._morphAnim = null;
+        }
+        requestAnimationFrame(() => this.render());
+      } else {
+        drawSingleStroke(this.ctx, this._currentStroke);
+      }
     }
 
     // Draw selection outline, 8 resize handles, and top-center rotate knob (hidden while actively rotating)
@@ -931,6 +1475,24 @@ export class HandwrittenEditor {
       this.ctx.setLineDash([5, 4]);
       this.ctx.stroke();
       this.ctx.restore();
+    }
+
+    // Draw brief snap pulse feedback ring
+    if (this._snapPulse) {
+      const age = performance.now() - this._snapPulse.startTime;
+      if (age < 320) {
+        const t = age / 320;
+        this.ctx.save();
+        this.ctx.strokeStyle = `rgba(37, 99, 235, ${1 - t})`;
+        this.ctx.lineWidth = 2;
+        this.ctx.beginPath();
+        this.ctx.arc(this._snapPulse.x, this._snapPulse.y, 10 + t * 28, 0, Math.PI * 2);
+        this.ctx.stroke();
+        this.ctx.restore();
+        requestAnimationFrame(() => this.render());
+      } else {
+        this._snapPulse = null;
+      }
     }
 
     // Draw visible eraser radius ring
@@ -1091,6 +1653,9 @@ export class HandwrittenEditor {
 
     this._pushUndoSnapshot();
     this._shapedInPlace = false;
+    this._snappedShape = null;
+    this._snapPulse = null;
+    this._snappedAvgP = 0.5;
     this._holdAnchorPt = null;
     this._currentStroke = {
       tool: this.tool,
@@ -1161,6 +1726,7 @@ export class HandwrittenEditor {
           for (const [idx, origPts] of this._origStrokesMap.entries()) {
             const s = strokes[idx];
             if (!s) continue;
+            delete s.shape;
             s.points = origPts.map((op) => {
               const dx = op.x - cx;
               const dy = op.y - cy;
@@ -1195,6 +1761,7 @@ export class HandwrittenEditor {
           for (const [idx, origPts] of this._origStrokesMap.entries()) {
             const s = strokes[idx];
             if (!s) continue;
+            delete s.shape;
             s.points = origPts.map((op) => ({
               x: Math.round((h.ax + (op.x - h.ax) * sx) * 10) / 10,
               y: Math.round((h.ay + (op.y - h.ay) * sy) * 10) / 10,
@@ -1215,6 +1782,7 @@ export class HandwrittenEditor {
           for (const idx of this.selectedIndices) {
             const s = strokes[idx];
             if (!s) continue;
+            delete s.shape;
             for (const p of s.points) {
               p.x = Math.round((p.x + dx) * 10) / 10;
               p.y = Math.round((p.y + dy) * 10) / 10;
@@ -1239,6 +1807,11 @@ export class HandwrittenEditor {
       if (this.tool === "eraser") {
         this._eraserCursorPt = pt;
         this._eraseAt(pt);
+      } else if (this._currentStroke && this._shapedInPlace && this._snappedShape) {
+        this._morphAnim = null;
+        updateSnappedShapeWithPointer(this._snappedShape, pt);
+        this._currentStroke.shape = structuredClone(this._snappedShape);
+        this._currentStroke.points = shapeToStrokePoints(this._snappedShape, this._snappedAvgP);
       } else if (this._currentStroke && !this._shapedInPlace) {
         const pts = this._currentStroke.points;
         const last = pts[pts.length - 1];
@@ -1295,10 +1868,12 @@ export class HandwrittenEditor {
     if (this._currentStroke) {
       const finished = this._currentStroke;
       this._currentStroke = null;
-      if (finished.tool === "pen" && !this._shapedInPlace && finished.points.length >= 4) {
-        finished.points = smoothPenJitter(finished.points);
-      }
+
       this._shapedInPlace = false;
+      this._snappedShape = null;
+      this._snapPulse = null;
+      this._morphAnim = null;
+      this._snappedAvgP = 0.5;
       this._holdAnchorPt = null;
       this.getSideState().strokes.push(finished);
       this.dirty = true;
@@ -1382,6 +1957,7 @@ export class HandwrittenEditor {
     const newIndices = [];
     for (const item of this.clipboard) {
       const clone = structuredClone(item);
+      delete clone.shape;
       for (const p of clone.points) {
         p.x = Math.min(LOGICAL_W - 10, Math.round((p.x + 24) * 10) / 10);
         p.y = Math.min(LOGICAL_H - 10, Math.round((p.y + 24) * 10) / 10);
@@ -1445,4 +2021,4 @@ export class HandwrittenEditor {
   _notify() {
     if (this.onStateChange) this.onStateChange();
   }
-      }
+        }
