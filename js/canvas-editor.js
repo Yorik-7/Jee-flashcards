@@ -3,7 +3,8 @@
 
 export const LOGICAL_W = 1200;
 export const LOGICAL_H = 750;
-const PRESET_COLORS = [
+
+export const PRESET_COLORS = [
   "#18181b", // Ink Black
   "#2563eb", // Royal Blue
   "#dc2626", // Crimson
@@ -14,6 +15,7 @@ const PRESET_COLORS = [
 
 const ROTATE_CURSOR_URL =
   `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%2318181b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M21 12a9 9 0 1 1-3-6.7L21 8'/><path d='M21 3v5h-5'/></svg>") 10 10, grab`;
+
 export function drawPaperBackground(ctx, w, h, bgType = "plain") {
   ctx.save();
   ctx.fillStyle = "#ffffff";
@@ -46,6 +48,7 @@ export function drawPaperBackground(ctx, w, h, bgType = "plain") {
   }
   ctx.restore();
 }
+
 export function drawVectorGeometry(ctx, shape, color, baseWidth) {
   ctx.save();
   ctx.strokeStyle = color || "#18181b";
@@ -108,6 +111,7 @@ export function drawSingleStroke(ctx, stroke) {
 
   const baseWidth = stroke.width || 3;
 
+  // Highlighter: constant width, constant intensity, NO pressure sensitivity, single continuous path
   if (stroke.tool === "highlighter") {
     ctx.globalAlpha = 0.32;
     ctx.globalCompositeOperation = "multiply";
@@ -139,6 +143,7 @@ export function drawSingleStroke(ctx, stroke) {
     return;
   }
 
+  // Pen: smooth quadratic Bezier segments with subtle pressure modulation
   ctx.globalAlpha = 1;
 
   if (pts.length === 1) {
@@ -184,6 +189,7 @@ export function drawSingleStroke(ctx, stroke) {
   }
   ctx.restore();
 }
+
 export function renderStrokesToCanvas(canvas, strokes = [], bgType = "plain") {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
@@ -205,6 +211,10 @@ export function renderStrokesToCanvas(canvas, strokes = [], bgType = "plain") {
     drawSingleStroke(ctx, stroke);
   }
 }
+
+// ============================================================================
+// SAMSUNG NOTES DRAW-AND-HOLD SHAPE RECOGNITION ENGINE
+// ============================================================================
 
 function distPtToSegment(px, py, ax, ay, bx, by) {
   const dx = bx - ax;
@@ -335,10 +345,11 @@ function computePCA(points) {
     angle = Math.PI / 2;
   }
 
-  const snapAngles = [0, Math.PI / 4, Math.PI / 2, (3 * Math.PI) / 4, -Math.PI / 4, -Math.PI / 2, (-3 * Math.PI) / 4, Math.PI, -Math.PI];
-  for (const sa of snapAngles) {
-    if (Math.abs(angle - sa) < (7 * Math.PI) / 180) {
-      angle = sa;
+  // Snap only near cardinal axes (0, ±π/2, ±π) within 5° so tilted rectangles keep their true angle
+  const cardinalAngles = [0, Math.PI / 2, -Math.PI / 2, Math.PI, -Math.PI];
+  for (const ca of cardinalAngles) {
+    if (Math.abs(angle - ca) < (5 * Math.PI) / 180) {
+      angle = ca;
       break;
     }
   }
@@ -441,8 +452,12 @@ function detectArrowhead(pts) {
 }
 
 function detectStar(pts, cx, cy, outerR) {
-  if (pts.length < 25) return false;
+  if (pts.length < 32) return false;
   const radii = pts.map(p => dist(p, { x: cx, y: cy }));
+  const minR = Math.min(...radii);
+  const maxR = Math.max(...radii);
+  if (maxR < 20 || minR / maxR > 0.58) return false;
+
   const smoothed = radii.map((r, i) => {
     const prev = radii[(i - 1 + radii.length) % radii.length];
     const next = radii[(i + 1) % radii.length];
@@ -451,17 +466,17 @@ function detectStar(pts, cx, cy, outerR) {
 
   let peaks = 0;
   let valleys = 0;
-  const minProminence = outerR * 0.22;
+  const minProminence = outerR * 0.28;
 
   for (let i = 1; i < smoothed.length - 1; i++) {
-    if (smoothed[i] > smoothed[i - 1] && smoothed[i] > smoothed[i + 1] && smoothed[i] > outerR * 0.72) {
+    if (smoothed[i] > smoothed[i - 1] && smoothed[i] > smoothed[i + 1] && smoothed[i] > outerR * 0.78) {
       peaks++;
     }
     if (smoothed[i] < smoothed[i - 1] && smoothed[i] < smoothed[i + 1] && (outerR - smoothed[i]) > minProminence) {
       valleys++;
     }
   }
-  return peaks >= 4 && peaks <= 6 && valleys >= 4;
+  return peaks === 5 && valleys >= 4;
 }
 
 function angleBetweenSegments(pPrev, pCurr, pNext) {
@@ -484,24 +499,21 @@ function prunePolygonVertices(verts) {
     changed = false;
     const n = v.length;
     const edges = [];
-    let totalPerim = 0;
+    let maxEdge = 0;
 
     for (let i = 0; i < n; i++) {
       const len = dist(v[i], v[(i + 1) % n]);
       edges.push(len);
-      totalPerim += len;
+      if (len > maxEdge) maxEdge = len;
     }
-
-    const avgEdge = totalPerim / n;
-    const sortedEdges = edges.slice().sort((a, b) => a - b);
-    const medianEdge = sortedEdges[Math.floor(n / 2)];
 
     let shortestIdx = 0;
     for (let i = 1; i < n; i++) {
       if (edges[i] < edges[shortestIdx]) shortestIdx = i;
     }
 
-    if (edges[shortestIdx] < medianEdge * 0.48 || edges[shortestIdx] < totalPerim * 0.11) {
+    // Only collapse genuinely tiny micro-segments (<= 6% of the longest line)
+    if (maxEdge > 0 && edges[shortestIdx] <= maxEdge * 0.06) {
       const iA = shortestIdx;
       const iB = (shortestIdx + 1) % n;
       const pPrev = v[(iA - 1 + n) % n];
@@ -516,7 +528,7 @@ function prunePolygonVertices(verts) {
         const t = ((pPrev.x - pNext.x) * (pNext.y - pB.y) - (pPrev.y - pNext.y) * (pNext.x - pB.x)) / denom;
         const ix = pPrev.x + t * (pA.x - pPrev.x);
         const iy = pPrev.y + t * (pA.y - pPrev.y);
-        if (dist({ x: ix, y: iy }, mergedPt) < avgEdge * 0.6) {
+        if (dist({ x: ix, y: iy }, mergedPt) < maxEdge * 0.25) {
           mergedPt = { x: ix, y: iy };
         }
       }
@@ -567,7 +579,7 @@ function countSharpCorners(closedPts, diag) {
   }
 
   let sharpCount = 0;
-  const minCornerTurn = (38 * Math.PI) / 180;
+  const minCornerTurn = (36 * Math.PI) / 180;
   const minSpacing = Math.max(3, Math.floor(n / 10));
   let lastPeakIdx = -minSpacing;
 
@@ -684,29 +696,6 @@ function recognizeShape(rawPoints) {
   const closedPts = pts.slice();
   closedPts.push({ x: first.x, y: first.y });
 
-  if (detectStar(closedPts, pca.cx, pca.cy, Math.max(pca.width, pca.height) / 2)) {
-    const outerR = Math.max(pca.width, pca.height) / 2;
-    const innerR = outerR * 0.42;
-    const starVerts = [];
-    for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? outerR : innerR;
-      const a = -Math.PI / 2 + (i * Math.PI) / 5;
-      starVerts.push({
-        x: pca.cx + r * Math.cos(a),
-        y: pca.cy + r * Math.sin(a)
-      });
-    }
-    return {
-      type: "polygon",
-      label: "5-Point Star",
-      cx: pca.cx,
-      cy: pca.cy,
-      radius: outerR,
-      sides: 10,
-      vertices: starVerts
-    };
-  }
-
   const rx = pca.width / 2;
   const ry = pca.height / 2;
   let radialErrSum = 0;
@@ -755,6 +744,29 @@ function recognizeShape(rawPoints) {
     simplified.pop();
   }
 
+  if (simplified.length >= 8 && detectStar(closedPts, pca.cx, pca.cy, Math.max(pca.width, pca.height) / 2)) {
+    const outerR = Math.max(pca.width, pca.height) / 2;
+    const innerR = outerR * 0.42;
+    const starVerts = [];
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outerR : innerR;
+      const a = -Math.PI / 2 + (i * Math.PI) / 5;
+      starVerts.push({
+        x: pca.cx + r * Math.cos(a),
+        y: pca.cy + r * Math.sin(a)
+      });
+    }
+    return {
+      type: "polygon",
+      label: "5-Point Star",
+      cx: pca.cx,
+      cy: pca.cy,
+      radius: outerR,
+      sides: 10,
+      vertices: starVerts
+    };
+  }
+
   let corners = prunePolygonVertices(simplified);
 
   if (corners.length === 3) {
@@ -771,8 +783,8 @@ function recognizeShape(rawPoints) {
     const d12 = dist(c1, c2);
     const d23 = dist(c2, c3);
     const d30 = dist(c3, c0);
-    const oppMatch = Math.abs(d01 - d23) / Math.max(d01, d23) < 0.28 &&
-                     Math.abs(d12 - d30) / Math.max(d12, d30) < 0.28;
+    const oppMatch = Math.abs(d01 - d23) / Math.max(d01, d23) < 0.34 &&
+                     Math.abs(d12 - d30) / Math.max(d12, d30) < 0.34;
 
     if (oppMatch) {
       const aspect = Math.min(pca.width, pca.height) / Math.max(pca.width, pca.height);
@@ -1031,6 +1043,7 @@ function updateSnappedShapeWithPointer(shape, pt) {
     });
   }
 }
+
 export class HandwrittenEditor {
   constructor(canvasEl, onStateChange, onShapeSnap = null) {
     this.canvas = canvasEl;
@@ -1069,7 +1082,6 @@ export class HandwrittenEditor {
     this._resizeHandle = null;
     this._origStrokesMap = null;
     this._rotateCenter = null;
-      this._currentRotateDeg = 0;
     this._rotateStartAngle = 0;
     this._currentRotateDeg = 0;
 
@@ -1080,7 +1092,7 @@ export class HandwrittenEditor {
     this._tempEraserActive = false;
     this._toolBeforeTempEraser = null;
 
-    // Hold-at-end shape recognition state
+    // Hold-at-end shape recognition + morph + live resize/rotate state
     this._holdTimer = null;
     this._holdAnchorPt = null;
     this._shapedInPlace = false;
@@ -1827,8 +1839,8 @@ export class HandwrittenEditor {
       } else if (this._currentStroke && !this._shapedInPlace) {
         const pts = this._currentStroke.points;
         const last = pts[pts.length - 1];
-        const dist = Math.hypot(pt.x - last.x, pt.y - last.y);
-        if (dist >= 1.5) {
+        const stepDist = Math.hypot(pt.x - last.x, pt.y - last.y);
+        if (stepDist >= 1.5) {
           pts.push(pt);
         }
         if (this.tool === "pen") {
@@ -2033,4 +2045,4 @@ export class HandwrittenEditor {
   _notify() {
     if (this.onStateChange) this.onStateChange();
   }
-      }
+  }
