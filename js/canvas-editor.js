@@ -93,7 +93,7 @@ export function drawSingleStroke(ctx, stroke) {
     return;
   }
 
-  // Snapped geometric stroke: crisp segments with sharp corners
+  // Snapped geometry: crisp segments with sharp corners
   if (stroke.snapped && pts.length > 1) {
     ctx.globalAlpha = 1;
     ctx.lineWidth = Math.max(1.5, baseWidth);
@@ -303,11 +303,11 @@ function makeCleanRectFromQuad(q, avgP) {
   return { type: isSquare ? "square" : "rectangle", points: pts };
 }
 
-function pruneTinyMicroSides(verts, maxSideRatio = 0.14) {
+function pruneTinyMicroSides(verts, maxSideRatio = 0.08) {
   let v = verts.slice();
-  let pruned = true;
-  while (pruned && v.length > 4) {
-    pruned = false;
+  let changed = true;
+  while (changed && v.length > 4) {
+    changed = false;
     const n = v.length;
     const lens = [];
     let maxLen = 0;
@@ -332,10 +332,41 @@ function pruneTinyMicroSides(verts, maxSideRatio = 0.14) {
         else if (k !== iB) nextV.push(v[k]);
       }
       v = nextV;
-      pruned = true;
+      changed = true;
     }
   }
   return v;
+}
+
+function makeEqualSidePolygon(verts, avgP) {
+  const n = verts.length;
+  if (n < 5) return null;
+  let cx = 0, cy = 0;
+  for (const p of verts) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= n;
+  cy /= n;
+
+  let avgR = 0;
+  for (const p of verts) {
+    avgR += Math.hypot(p.x - cx, p.y - cy);
+  }
+  avgR /= n;
+  if (avgR < 14) return null;
+
+  const baseAngle = Math.atan2(verts[0].y - cy, verts[0].x - cx);
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const theta = baseAngle + (i * 2 * Math.PI) / n;
+    pts.push({
+      x: Math.round((cx + avgR * Math.cos(theta)) * 10) / 10,
+      y: Math.round((cy + avgR * Math.sin(theta)) * 10) / 10,
+      p: avgP
+    });
+  }
+  return { type: `polygon_${n}`, points: pts };
 }
 
 export function recognizeGeometry(points) {
@@ -443,13 +474,13 @@ export function recognizeGeometry(points) {
   }
   const reordered = [...points.slice(farIdx), ...points.slice(0, farIdx), points[farIdx]];
 
-  // 4. Polygon Corner Finding (3 corners = Triangle, 4 corners = Rectangle/Square/Quad)
+  // 4. Polygon Corner Finding (3 corners = Triangle, 4 corners = Rectangle/Square/Quad, 5+ = Equal-sided Polygon)
   const maxPolyErr = Math.max(12, 0.068 * diag);
   for (const factor of [0.055, 0.075, 0.095, 0.115]) {
     let simp = rdpSimplify(reordered, Math.max(9, factor * diag));
     if (simp.length > 5) {
-      const openVerts = pruneTinyMicroSides(simp.slice(0, -1), 0.14);
-      simp = [...openVerts, openVerts[0]];
+      const prunedVerts = pruneTinyMicroSides(simp.slice(0, -1), 0.08);
+      simp = [...prunedVerts, prunedVerts[0]];
     }
     if (simp.length === 4) {
       const [p0, p1, p2] = simp;
@@ -487,6 +518,12 @@ export function recognizeGeometry(points) {
           p: avgP
         }));
         return { type: "quad", points: polyPts };
+      }
+    } else if (simp.length >= 6 && simp.length <= 9) {
+      const verts = simp.slice(0, -1);
+      if (polyMeanError(points, simp) <= maxPolyErr * 1.15) {
+        const eqPoly = makeEqualSidePolygon(verts, avgP);
+        if (eqPoly) return eqPoly;
       }
     }
   }
@@ -1124,7 +1161,6 @@ export class HandwrittenEditor {
           for (const [idx, origPts] of this._origStrokesMap.entries()) {
             const s = strokes[idx];
             if (!s) continue;
-            s.snapped = false;
             s.points = origPts.map((op) => {
               const dx = op.x - cx;
               const dy = op.y - cy;
@@ -1159,7 +1195,6 @@ export class HandwrittenEditor {
           for (const [idx, origPts] of this._origStrokesMap.entries()) {
             const s = strokes[idx];
             if (!s) continue;
-            s.snapped = false;
             s.points = origPts.map((op) => ({
               x: Math.round((h.ax + (op.x - h.ax) * sx) * 10) / 10,
               y: Math.round((h.ay + (op.y - h.ay) * sy) * 10) / 10,
@@ -1180,7 +1215,6 @@ export class HandwrittenEditor {
           for (const idx of this.selectedIndices) {
             const s = strokes[idx];
             if (!s) continue;
-            s.snapped = false;
             for (const p of s.points) {
               p.x = Math.round((p.x + dx) * 10) / 10;
               p.y = Math.round((p.y + dy) * 10) / 10;
@@ -1411,4 +1445,4 @@ export class HandwrittenEditor {
   _notify() {
     if (this.onStateChange) this.onStateChange();
   }
-          }
+      }
